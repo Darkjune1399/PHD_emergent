@@ -369,13 +369,22 @@ function escRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
 function safeUser(u) { if (!u) return null; const { _id, passwordHash, ...rest } = u; return rest }
 // Build Mongo filter for assessments from query params (region scope is ENFORCED for scoped admins)
 async function buildAssessmentFilter(db, user, url) {
-  const filter = { ...scopeFilterFor(user) }
-  if (isSuperAdmin(user)) {
-    const qKota = url.searchParams.get('kota'); const qKec = url.searchParams.get('kecamatan'); const qKel = url.searchParams.get('kelurahan')
-    if (qKota && qKota !== 'all') filter.kota = qKota
-    if (qKec && qKec !== 'all') filter.kecamatan = qKec
-    if (qKel && qKel !== 'all') filter.kelurahan = qKel
-  }
+  const filter = {}
+  // Region narrowing: everyone may narrow; scoped admins' own scope always overrides (cannot escape region)
+  const qKota = url.searchParams.get('kota'); const qKec = url.searchParams.get('kecamatan'); const qKel = url.searchParams.get('kelurahan')
+  if (qKota && qKota !== 'all') filter.kota = qKota
+  if (qKec && qKec !== 'all') filter.kecamatan = qKec
+  if (qKel && qKel !== 'all') filter.kelurahan = qKel
+  Object.assign(filter, scopeFilterFor(user))
+  // Date range (ISO strings or YYYY-MM-DD)
+  const from = url.searchParams.get('from'); const to = url.searchParams.get('to')
+  const range = {}
+  if (from && !isNaN(new Date(from).getTime())) range.$gte = new Date(from)
+  if (to && !isNaN(new Date(to).getTime())) range.$lte = new Date(to)
+  if (Object.keys(range).length) filter.createdAt = range
+  // Per family (account holder)
+  const uid = url.searchParams.get('userId')
+  if (uid && uid !== 'all') filter.userId = uid
   const inst = url.searchParams.get('instrument')
   if (inst && inst !== 'all') filter.instrumentCode = inst
   const rf = url.searchParams.get('redFlag')
@@ -432,6 +441,48 @@ function pageParams(url, defLimit) {
   const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1)
   const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get('limit') || String(defLimit), 10) || defLimit))
   return { page, limit }
+}
+
+// ================= REPORT helpers =================
+const REPORT_MAX_ROWS = 5000
+// Per-aspect score breakdown for any instrument family
+function aspectsOf(r) {
+  if (!r) return []
+  if (r.family === 'sdq') {
+    return [
+      ...(r.subDetail || []).map(s => ({ aspect: s.name, score: s.score, max: 10, category: s.category })),
+      { aspect: 'Total Kesulitan (E+C+H+P)', score: r.totalDifficulties, max: 40, category: r.totalCategory },
+    ]
+  }
+  if (r.family === 'phq9') {
+    return [
+      { aspect: 'Total Skor PHQ-9', score: r.total, max: 27, category: r.severity },
+      { aspect: 'Item 9 (Pikiran melukai diri)', score: r.item9, max: 3, category: r.item9 > 0 ? 'Perlu Perhatian' : 'Aman' },
+    ]
+  }
+  if (r.family === 'ghq12') {
+    return [
+      { aspect: 'Total Skor GHQ-12', score: r.total, max: 36, category: r.overallCategory },
+      { aspect: 'Distres Psikologis', score: r.distress, max: 18, category: null },
+      { aspect: 'Disfungsi Sosial', score: r.dysfunction, max: 18, category: null },
+    ]
+  }
+  return []
+}
+function answerDetailOf(inst, answers) {
+  if (!inst) return []
+  const ans = answers || {}
+  return inst.items.map((it, idx) => {
+    const v = ans[it.id] ?? ans[String(it.id)]
+    const opt = (inst.options || []).find(o => Number(o.value) === Number(v))
+    return { no: idx + 1, id: it.id, text: it.text, value: v ?? null, label: opt?.label || null }
+  })
+}
+function scopeLabelFor(user) {
+  if (user.role === 'admin_pa') return `Kota/Kab. ${user.scopeKota || '-'}`
+  if (user.role === 'admin_kua') return `Kecamatan ${user.scopeKecamatan || '-'}`
+  if (user.role === 'admin_mudin') return `Kelurahan/Desa ${user.scopeKelurahan || '-'}`
+  return 'Seluruh wilayah'
 }
 function buildTrend(assessments, range) {
   const now = new Date()
@@ -642,7 +693,7 @@ async function handleRoute(request, { params }) {
       if (!isAdmin(user)) return handleCORS(NextResponse.json({ error: 'Akses ditolak (bukan admin)' }, { status: 403 }))
 
       // Scoped admins (KUA/PA) may ONLY access dashboard stats & red flag alerts
-      const scopedAllowed = route === '/admin/stats' || route === '/admin/alerts' || route.startsWith('/admin/alerts/') || route === '/admin/assessments' || route.startsWith('/admin/assessments/') || route === '/admin/assessment-accounts'
+      const scopedAllowed = route === '/admin/stats' || route === '/admin/alerts' || route.startsWith('/admin/alerts/') || route === '/admin/assessments' || route.startsWith('/admin/assessments/') || route === '/admin/assessment-accounts' || route === '/admin/report' || route === '/admin/report/families'
       if (!isSuperAdmin(user) && !scopedAllowed) return handleCORS(NextResponse.json({ error: 'Akses ditolak (di luar wilayah tugas Anda)' }, { status: 403 }))
 
       if (route === '/admin/stats' && method === 'GET') {
@@ -771,6 +822,78 @@ async function handleRoute(request, { params }) {
           family, memberHistory,
         }))
       }
+      // ---------- REPORT (download data for Excel/PDF; region-scoped for scoped admins) ----------
+      if (route === '/admin/report/families' && method === 'GET') {
+        const url = new URL(request.url)
+        const q = (url.searchParams.get('q') || '').trim()
+        const filter = { ...scopeFilterFor(user) }
+        const rows = await db.collection('assessments').aggregate([
+          { $match: filter },
+          { $group: { _id: '$userId', count: { $sum: 1 }, last: { $max: '$createdAt' } } },
+          { $sort: { last: -1 } },
+        ]).toArray()
+        const users = await db.collection('users').find({ id: { $in: rows.map(r => r._id) } }).project({ _id: 0, id: 1, name: 1, username: 1, kota: 1, kecamatan: 1, kelurahan: 1, alamat: 1 }).toArray()
+        const uMap = Object.fromEntries(users.map(u => [u.id, u]))
+        const re = q ? new RegExp(escRe(q), 'i') : null
+        const items = rows.map(r => ({ ...(uMap[r._id] || { id: r._id, name: null, username: null }), assessmentCount: r.count, lastAssessmentAt: r.last }))
+          .filter(x => !re || re.test(x.name || '') || re.test(x.username || ''))
+          .slice(0, 20)
+        return handleCORS(NextResponse.json({ items }))
+      }
+      if (route === '/admin/report' && method === 'GET') {
+        const url = new URL(request.url)
+        const filter = await buildAssessmentFilter(db, user, url)
+        const level = url.searchParams.get('level')
+        const includeAnswers = url.searchParams.get('includeAnswers') === '1'
+        const projection = includeAnswers ? { _id: 0 } : { _id: 0, answers: 0 }
+        let all = await db.collection('assessments').find(filter).project(projection).sort({ createdAt: 1 }).toArray()
+        if (level && level !== 'all') all = all.filter(a => levelOf(a.result?.overallCategory) === level)
+        const totalMatched = all.length
+        const truncated = all.length > REPORT_MAX_ROWS
+        if (truncated) all = all.slice(all.length - REPORT_MAX_ROWS)
+        const enriched = await enrichAssessments(db, all)
+        const instCache = {}
+        if (includeAnswers) for (const code of [...new Set(all.map(a => a.instrumentCode))]) instCache[code] = await getInstrument(db, code)
+        const items = enriched.map((e, i) => ({
+          ...e, no: i + 1,
+          aspects: aspectsOf(all[i].result),
+          recommendations: all[i].result?.recommendations || [],
+          answers: includeAnswers ? answerDetailOf(instCache[all[i].instrumentCode], all[i].answers) : undefined,
+        }))
+        // Summary
+        const blank = () => ({ total: 0, Normal: 0, Ambang: 0, Abnormal: 0, redFlag: 0 })
+        const summary = { ...blank(), accounts: new Set(items.map(x => x.account?.id)).size, people: new Set(items.map(x => x.memberId)).size }
+        const byInst = {}; const byRegion = {}
+        for (const x of items) {
+          const lv = x.level
+          summary.total++; summary[lv]++; if (x.redFlag) summary.redFlag++
+          const ik = x.instrumentCode; byInst[ik] = byInst[ik] || { code: ik, name: x.instrumentName, ...blank() }
+          byInst[ik].total++; byInst[ik][lv]++; if (x.redFlag) byInst[ik].redFlag++
+          const rk = `${x.kota || '-'}|${x.kecamatan || '-'}|${x.kelurahan || '-'}`
+          byRegion[rk] = byRegion[rk] || { kota: x.kota || '-', kecamatan: x.kecamatan || '-', kelurahan: x.kelurahan || '-', ...blank() }
+          byRegion[rk].total++; byRegion[rk][lv]++; if (x.redFlag) byRegion[rk].redFlag++
+        }
+        const uid = url.searchParams.get('userId')
+        let family = null
+        if (uid && uid !== 'all') { const fu = await db.collection('users').findOne({ id: uid }); if (fu) family = { id: fu.id, name: fu.name, username: fu.username, alamat: fu.alamat || null, kota: fu.kota || null, kecamatan: fu.kecamatan || null, kelurahan: fu.kelurahan || null } }
+        const instDoc = url.searchParams.get('instrument') && url.searchParams.get('instrument') !== 'all' ? await db.collection('instruments').findOne({ code: url.searchParams.get('instrument') }) : null
+        const meta = {
+          generatedAt: new Date(), generatedBy: { name: user.name, username: user.username, role: user.role },
+          scope: scopeLabelFor(user),
+          period: { from: filter.createdAt?.$gte || null, to: filter.createdAt?.$lte || null },
+          region: { kota: filter.kota || null, kecamatan: filter.kecamatan || null, kelurahan: filter.kelurahan || null },
+          family, instrument: instDoc ? instDoc.name : null, level: level && level !== 'all' ? level : null,
+          redFlag: url.searchParams.get('redFlag') || 'all', includeAnswers, totalMatched, truncated, maxRows: REPORT_MAX_ROWS,
+        }
+        await audit(db, user, 'Unduh Laporan Asesmen', `${items.length} hasil • ${meta.scope}${family ? ` • keluarga ${family.name}` : ''}`)
+        return handleCORS(NextResponse.json({
+          meta, summary,
+          byInstrument: Object.values(byInst).sort((a, b) => b.total - a.total),
+          byRegion: Object.values(byRegion).sort((a, b) => a.kota.localeCompare(b.kota) || a.kecamatan.localeCompare(b.kecamatan) || a.kelurahan.localeCompare(b.kelurahan)),
+          items,
+        }))
+      }
+
       if (route === '/admin/assessment-accounts' && method === 'GET') {
         const url = new URL(request.url)
         const filter = await buildAssessmentFilter(db, user, url)

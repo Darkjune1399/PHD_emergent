@@ -606,8 +606,39 @@ frontend_all_results:
         -agent: "main"
         -comment: "AdminResults + AssessmentDetailDialog components. Frontend ADMIN_ROLES now includes admin_mudin (previously mudin admins saw the user panel)."
 
+
+## ---- UPDATE 8: DOWNLOAD REPORT (Excel/PDF) ----
+backend_report:
+  - task: "Report data endpoint GET /admin/report + family picker GET /admin/report/families + date/family/region-narrowing filters"
+    implemented: true
+    working: true
+    file: "app/api/[[...path]]/route.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "84/84 checks passed via /app/backend_report_test.py (report shape/sums/sort/aspects/answers, date range, family picker+userId, region, instrument/level/redFlag, RBAC+scope override+narrowing for pa/kua/mudin, audit log 'Unduh Laporan Asesmen', regression of assessments/accounts/alerts/stats). No issues."
+        -working: "NA"
+        -agent: "main"
+        -comment: "buildAssessmentFilter (shared by /admin/assessments, /admin/assessment-accounts, /admin/report) now supports from/to (ISO date strings, filter createdAt $gte/$lte), userId (family = account holder), and region params for ALL admins: scoped admins can NARROW inside their scope (e.g. admin_pa Jember + kecamatan=Ajung) but their scope always overrides (admin_pa Jember passing kota=Banyuwangi still gets only Jember). GET /admin/report?from&to&kota&kecamatan&kelurahan&userId&instrument&level&redFlag&includeAnswers=1 -> {meta{generatedAt,generatedBy{name,username,role},scope,period{from,to},region{kota,kecamatan,kelurahan},family,instrument,level,redFlag,includeAnswers,totalMatched,truncated,maxRows:5000}, summary{total,Normal,Ambang,Abnormal,redFlag,accounts,people}, byInstrument[{code,name,total,Normal,Ambang,Abnormal,redFlag}], byRegion[{kota,kecamatan,kelurahan,total,...}], items[ same as /admin/assessments items + no (1..n, sorted createdAt ASC), aspects[{aspect,score,max,category}], recommendations[], answers[{no,id,text,value,label}] only when includeAnswers=1 ]}. Writes audit log 'Unduh Laporan Asesmen'. GET /admin/report/families?q= -> {items:[{id,name,username,kota,kecamatan,kelurahan,alamat,assessmentCount,lastAssessmentAt}]} (max 20, only accounts with assessments inside admin scope). Both allowed for super_admin + scoped admins (region-scoped), 403 for normal user, 401 no token."
+frontend_report:
+  - task: "Unduh Laporan dialog (Excel via exceljs, PDF via jspdf-autotable) in Semua Hasil Asesmen tab"
+    implemented: true
+    working: "NA"
+    file: "app/page.js, lib/report.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: "NA"
+        -agent: "main"
+        -comment: "Manually verified via playwright: Excel (4 sheets: Ringkasan, Daftar Hasil, Rincian Skor, Jawaban Kuesioner) and PDF (landscape, 16 pages) download OK."
+
 test_plan:
   current_focus:
+    - "Report data endpoint GET /admin/report + family picker GET /admin/report/families + date/family/region-narrowing filters"
     - "Admin all assessment results list (GET /admin/assessments) with filters, pagination, summary, relationship + account holder join"
     - "Admin assessment detail (GET /admin/assessments/:id) with account holder, member, family, history, answerDetail"
     - "Admin grouped by account (GET /admin/assessment-accounts)"
@@ -689,3 +720,7 @@ metadata:
   version: "1.3"
   test_sequence: 5
   run_ui: false
+
+agent_communication:
+    -agent: "testing"
+    -message: "UPDATE 8 report endpoints: 84/84 backend checks passed (/app/backend_report_test.py). No issues. TEST_ data cleaned up."

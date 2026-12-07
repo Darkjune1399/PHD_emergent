@@ -24,9 +24,12 @@
   (relationship assessed person <-> account holder, family members, history, answers). Endpoints: GET /admin/assessments,
   GET /admin/assessments/:id, GET /admin/assessment-accounts. Backend 81/81 tests passed.
 - Fixed: frontend ADMIN_ROLES missing admin_mudin (mudin admins now see admin panel).
+- NEW: "Unduh Laporan" (Excel + PDF) in Semua Hasil Asesmen tab. Filters: period presets/custom dates, scope all / per wilayah / per keluarga,
+  instrument, level, red flag; sections: ringkasan, daftar hasil, rincian skor per aspek, jawaban per butir. Data from GET /admin/report
+  (+ /admin/report/families). Files generated client-side in lib/report.js (exceljs, jspdf, jspdf-autotable). Max 5000 rows/report.
+  Scoped admins can narrow inside their own region. Audit log 'Unduh Laporan Asesmen'. Backend 84/84 tests passed.
 
 ## Backlog
-- P1: Export CSV/Excel of all results (filtered)
-- P1: Date range filter on results page
+- P1: Date range filter on the results page list itself (backend already supports from/to)
 - P2: Real password reset delivery (currently MOCKED, token shown on screen)
 - P2: GET /admin/alerts/:id has no region scope check (pre-existing)

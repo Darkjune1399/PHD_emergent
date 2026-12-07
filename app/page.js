@@ -17,8 +17,9 @@ import { toast } from 'sonner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, Cell } from 'recharts'
 import { Textarea } from '@/components/ui/textarea'
-import { Brain, Users, Plus, LogOut, Heart, Activity, FileText, ClipboardList, AlertTriangle, Trash2, Pencil, ArrowLeft, Phone, TrendingUp, ShieldAlert, HeartPulse, Baby, User, LayoutDashboard, Bell, Settings, ListChecks, ScrollText, Save, ShieldCheck, RefreshCw, UserCog, KeyRound, Ban, CheckCircle2, BookUser, MessageSquare, Star, Bold, Italic, Underline, Heading2, Heading3, List, ListOrdered, Link2, Image as ImageIcon, Video, MapPin, BarChart3, Search, ChevronLeft, ChevronRight, ArrowRight, Eye } from 'lucide-react'
+import { Brain, Users, Plus, LogOut, Heart, Activity, FileText, ClipboardList, AlertTriangle, Trash2, Pencil, ArrowLeft, Phone, TrendingUp, ShieldAlert, HeartPulse, Baby, User, LayoutDashboard, Bell, Settings, ListChecks, ScrollText, Save, ShieldCheck, RefreshCw, UserCog, KeyRound, Ban, CheckCircle2, BookUser, MessageSquare, Star, Bold, Italic, Underline, Heading2, Heading3, List, ListOrdered, Link2, Image as ImageIcon, Video, MapPin, BarChart3, Search, ChevronLeft, ChevronRight, ArrowRight, Eye, Download, FileSpreadsheet, CalendarRange, X, Loader2 } from 'lucide-react'
 import { REGIONS, KOTA_LIST, kecamatanOf, kelurahanOf } from '@/lib/regions'
+import { Checkbox } from '@/components/ui/checkbox'
 
 const REL_OPTS = ['Diri Sendiri', 'Anak', 'Pasangan', 'Orang Tua', 'Saudara Kandung', 'Lainnya']
 const ADMIN_ROLES = ['super_admin', 'admin_kua', 'admin_pa', 'admin_mudin']
@@ -753,7 +754,7 @@ function AdminPanel({ user, token, logout }) {
             {isSuper && <TabsTrigger value="log"><ScrollText className="h-4 w-4 mr-1" /> Audit Log</TabsTrigger>}
           </TabsList>
           <TabsContent value="dashboard"><AdminDashboard aapi={aapi} isSuper={isSuper} /></TabsContent>
-          <TabsContent value="results"><AdminResults aapi={aapi} isSuper={isSuper} /></TabsContent>
+          <TabsContent value="results"><AdminResults aapi={aapi} isSuper={isSuper} me={user} /></TabsContent>
           <TabsContent value="alerts"><AdminAlerts aapi={aapi} isSuper={isSuper} /></TabsContent>
           {isSuper && <TabsContent value="admins"><AdminAdmins aapi={aapi} /></TabsContent>}
           {isSuper && <TabsContent value="kuesioner"><AdminInstruments aapi={aapi} /></TabsContent>}
@@ -899,8 +900,9 @@ function Pager({ page, pages, total, unit, onPage }) {
   )
 }
 
-function AdminResults({ aapi, isSuper }) {
+function AdminResults({ aapi, isSuper, me }) {
   const [mode, setMode] = useState('list')
+  const [reportOpen, setReportOpen] = useState(false)
   const [qInput, setQInput] = useState('')
   const [q, setQ] = useState('')
   const [level, setLevel] = useState('all')
@@ -962,9 +964,12 @@ function AdminResults({ aapi, isSuper }) {
           <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2"><ClipboardList className="h-5 w-5 text-teal-600" /> Seluruh Hasil Asesmen</h3>
           <p className="text-sm text-slate-500">Semua hasil asesmen (normal, ambang, abnormal & red flag) beserta hubungan orang yang diasesmen dengan pemegang akun.</p>
         </div>
+        <div className="flex items-center gap-2 flex-wrap">
+        <Button onClick={() => setReportOpen(true)} className="bg-teal-600 hover:bg-teal-700" data-testid="open-report-btn"><Download className="h-4 w-4 mr-1.5" /> Unduh Laporan</Button>
         <div className="inline-flex rounded-lg border bg-white p-1 shadow-sm">
           <button data-testid="mode-list" onClick={() => { setMode('list'); setPage(1); setData(null) }} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition ${mode === 'list' ? 'bg-teal-600 text-white shadow' : 'text-slate-600 hover:bg-slate-100'}`}><List className="h-4 w-4" /> Per Asesmen</button>
           <button data-testid="mode-accounts" onClick={() => { setMode('accounts'); setPage(1); setData(null) }} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition ${mode === 'accounts' ? 'bg-teal-600 text-white shadow' : 'text-slate-600 hover:bg-slate-100'}`}><Users className="h-4 w-4" /> Per Akun Keluarga</button>
+        </div>
         </div>
       </div>
 
@@ -1090,9 +1095,249 @@ function AdminResults({ aapi, isSuper }) {
       )}
 
       <AssessmentDetailDialog detail={detail} loading={detailLoading} onClose={() => setDetail(null)} onOpen={openDetail} />
+      <ReportDialog open={reportOpen} onClose={() => setReportOpen(false)} aapi={aapi} me={me} instruments={meta?.instruments || []} />
     </div>
   )
 }
+
+// ================= REPORT DOWNLOAD (Excel / PDF) =================
+const PERIOD_PRESETS = [
+  { v: 'all', l: 'Semua waktu' }, { v: 'today', l: 'Hari ini' }, { v: '7d', l: '7 hari terakhir' }, { v: '30d', l: '30 hari terakhir' },
+  { v: 'month', l: 'Bulan ini' }, { v: 'lastMonth', l: 'Bulan lalu' }, { v: 'year', l: 'Tahun ini' }, { v: 'custom', l: 'Pilih tanggal sendiri' },
+]
+function rangeFor(preset, fromDate, toDate) {
+  const now = new Date()
+  const sod = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x }
+  const eod = d => { const x = new Date(d); x.setHours(23, 59, 59, 999); return x }
+  const daysAgo = n => { const x = new Date(now); x.setDate(x.getDate() - n); return x }
+  switch (preset) {
+    case 'today': return [sod(now), eod(now)]
+    case '7d': return [sod(daysAgo(6)), eod(now)]
+    case '30d': return [sod(daysAgo(29)), eod(now)]
+    case 'month': return [new Date(now.getFullYear(), now.getMonth(), 1), eod(now)]
+    case 'lastMonth': return [new Date(now.getFullYear(), now.getMonth() - 1, 1), eod(new Date(now.getFullYear(), now.getMonth(), 0))]
+    case 'year': return [new Date(now.getFullYear(), 0, 1), eod(now)]
+    case 'custom': return [fromDate ? sod(new Date(`${fromDate}T00:00:00`)) : null, toDate ? eod(new Date(`${toDate}T00:00:00`)) : null]
+    default: return [null, null]
+  }
+}
+function kotaOfKecamatan(kec) { return KOTA_LIST.find(k => kecamatanOf(k).includes(kec)) || null }
+
+function ReportDialog({ open, onClose, aapi, me, instruments }) {
+  const role = me?.role
+  const fixedKota = role === 'admin_pa' ? me?.scopeKota : role === 'admin_kua' ? kotaOfKecamatan(me?.scopeKecamatan) : null
+  const fixedKec = role === 'admin_kua' ? me?.scopeKecamatan : null
+  const fixedKel = role === 'admin_mudin' ? me?.scopeKelurahan : null
+  const [preset, setPreset] = useState('all')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+  const [scopeMode, setScopeMode] = useState('all') // all | region | family
+  const [kota, setKota] = useState('all')
+  const [kec, setKec] = useState('all')
+  const [kel, setKel] = useState('all')
+  const [family, setFamily] = useState(null)
+  const [famQuery, setFamQuery] = useState('')
+  const [famResults, setFamResults] = useState([])
+  const [famLoading, setFamLoading] = useState(false)
+  const [instrument, setInstrument] = useState('all')
+  const [level, setLevel] = useState('all')
+  const [redFlag, setRedFlag] = useState('all')
+  const [sections, setSections] = useState({ summary: true, list: true, aspects: true, answers: true })
+  const [count, setCount] = useState(null)
+  const [busy, setBusy] = useState(null)
+
+  const effKota = fixedKota || (kota !== 'all' ? kota : null)
+  const effKec = fixedKec || (kec !== 'all' ? kec : null)
+  const kecOptions = fixedKec || fixedKel ? [] : kecamatanOf(effKota)
+  const kelOptions = fixedKel ? [] : kelurahanOf(effKota, effKec)
+  const [from, to] = rangeFor(preset, fromDate, toDate)
+  const invalidRange = preset === 'custom' && from && to && from > to
+
+  const params = new URLSearchParams()
+  if (from) params.set('from', from.toISOString())
+  if (to) params.set('to', to.toISOString())
+  if (scopeMode === 'region') {
+    if (!fixedKota && kota !== 'all') params.set('kota', kota)
+    if (!fixedKec && !fixedKel && kec !== 'all') params.set('kecamatan', kec)
+    if (!fixedKel && kel !== 'all') params.set('kelurahan', kel)
+  }
+  if (scopeMode === 'family' && family) params.set('userId', family.id)
+  if (instrument !== 'all') params.set('instrument', instrument)
+  if (level !== 'all') params.set('level', level)
+  if (redFlag !== 'all') params.set('redFlag', redFlag)
+  const qs = params.toString()
+  const needFamily = scopeMode === 'family' && !family
+
+  useEffect(() => {
+    if (!open || needFamily || invalidRange) { setCount(null); return }
+    let alive = true
+    const t = setTimeout(async () => {
+      try { const d = await aapi(`/admin/assessments?${qs}&limit=1`); if (alive) setCount(d.total) } catch { if (alive) setCount(null) }
+    }, 300)
+    return () => { alive = false; clearTimeout(t) }
+  }, [open, qs, needFamily, invalidRange])
+
+  useEffect(() => {
+    if (!open || scopeMode !== 'family') return
+    let alive = true
+    setFamLoading(true)
+    const t = setTimeout(async () => {
+      try { const d = await aapi(`/admin/report/families?q=${encodeURIComponent(famQuery.trim())}`); if (alive) setFamResults(d.items || []) } catch (e) { if (alive) setFamResults([]) } finally { if (alive) setFamLoading(false) }
+    }, 300)
+    return () => { alive = false; clearTimeout(t) }
+  }, [open, scopeMode, famQuery])
+
+  const anySection = Object.values(sections).some(Boolean)
+  async function download(kind) {
+    if (!anySection) { toast.error('Pilih minimal satu isi laporan'); return }
+    if (needFamily) { toast.error('Pilih keluarga terlebih dahulu'); return }
+    if (invalidRange) { toast.error('Tanggal mulai harus sebelum tanggal akhir'); return }
+    setBusy(kind)
+    try {
+      const report = await aapi(`/admin/report?${qs}${sections.answers ? '&includeAnswers=1' : ''}`)
+      if (!report?.items?.length) { toast.error('Tidak ada hasil asesmen untuk filter ini'); return }
+      const gen = await import('@/lib/report')
+      if (kind === 'excel') await gen.downloadExcel(report, sections)
+      else await gen.downloadPdf(report, sections)
+      toast.success(`Laporan ${kind === 'excel' ? 'Excel' : 'PDF'} berhasil diunduh (${report.items.length} hasil)`)
+      if (report.meta?.truncated) toast.warning(`Data dibatasi ${report.meta.maxRows} hasil terbaru. Persempit filter untuk laporan lengkap.`)
+    } catch (e) { toast.error(e.message || 'Gagal membuat laporan') } finally { setBusy(null) }
+  }
+  const scopeFixedText = role === 'admin_pa' ? `Kota/Kab. ${me?.scopeKota}` : role === 'admin_kua' ? `Kecamatan ${me?.scopeKecamatan}` : role === 'admin_mudin' ? `Kelurahan/Desa ${me?.scopeKelurahan}` : null
+  const sectionDefs = [
+    { k: 'summary', l: 'Ringkasan jumlah per kategori', d: 'Total, per instrumen & per wilayah' },
+    { k: 'list', l: 'Daftar setiap hasil asesmen', d: 'Nama, hubungan, pemegang akun, wilayah, skor, kategori' },
+    { k: 'aspects', l: 'Rincian skor per aspek', d: 'Aspek SDQ, item 9 PHQ-9, distres & disfungsi GHQ-12' },
+    { k: 'answers', l: 'Jawaban setiap butir kuesioner', d: 'Laporan menjadi lebih panjang' },
+  ]
+
+  return (
+    <Dialog open={open} onOpenChange={o => !o && onClose()}>
+      <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto" data-testid="report-dialog">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Download className="h-5 w-5 text-teal-600" /> Unduh Laporan Asesmen</DialogTitle>
+          <DialogDescription>Pilih periode, cakupan wilayah atau keluarga, lalu unduh sebagai Excel atau PDF.{scopeFixedText ? ` Data dibatasi pada wilayah Anda: ${scopeFixedText}.` : ''}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-5">
+          <div>
+            <Label className="flex items-center gap-1.5 mb-2"><CalendarRange className="h-4 w-4 text-teal-600" /> Rentang Waktu</Label>
+            <div className="flex flex-wrap gap-1.5">
+              {PERIOD_PRESETS.map(p => (
+                <button key={p.v} data-testid={`period-${p.v}`} onClick={() => setPreset(p.v)} className={`rounded-full border px-3 py-1 text-xs font-medium transition ${preset === p.v ? 'border-teal-600 bg-teal-600 text-white' : 'bg-white text-slate-600 hover:border-teal-300'}`}>{p.l}</button>
+              ))}
+            </div>
+            {preset === 'custom' && (
+              <div className="grid grid-cols-2 gap-3 mt-3">
+                <div><Label className="text-xs text-slate-500">Dari tanggal</Label><Input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} data-testid="report-from" className="h-9" /></div>
+                <div><Label className="text-xs text-slate-500">Sampai tanggal</Label><Input type="date" value={toDate} onChange={e => setToDate(e.target.value)} data-testid="report-to" className="h-9" /></div>
+              </div>
+            )}
+            {invalidRange && <p className="text-xs text-red-600 mt-1">Tanggal mulai harus sebelum tanggal akhir.</p>}
+          </div>
+
+          <div>
+            <Label className="flex items-center gap-1.5 mb-2"><MapPin className="h-4 w-4 text-teal-600" /> Cakupan Laporan</Label>
+            <div className="grid grid-cols-3 gap-2">
+              {[{ v: 'all', l: scopeFixedText ? 'Seluruh wilayah saya' : 'Semua data', i: Users }, { v: 'region', l: 'Per Wilayah', i: MapPin }, { v: 'family', l: 'Per Keluarga', i: Heart }].map(o => (
+                <button key={o.v} data-testid={`scope-${o.v}`} onClick={() => setScopeMode(o.v)} className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-sm font-medium transition ${scopeMode === o.v ? 'border-teal-600 bg-teal-50 text-teal-700 ring-1 ring-teal-600' : 'bg-white text-slate-600 hover:border-teal-300'}`}><o.i className="h-4 w-4" /> {o.l}</button>
+              ))}
+            </div>
+            {scopeMode === 'region' && (
+              <div className="grid sm:grid-cols-3 gap-2 mt-3">
+                {fixedKota || fixedKel ? <div className="rounded-md border bg-slate-50 px-3 py-2 text-sm text-slate-600 truncate">{fixedKel ? `Kel./Desa ${fixedKel}` : fixedKota}</div> : (
+                  <Select value={kota} onValueChange={v => { setKota(v); setKec('all'); setKel('all') }}>
+                    <SelectTrigger className="h-9" data-testid="report-kota"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="all">Semua Kota/Kab.</SelectItem>{KOTA_LIST.map(k => <SelectItem key={k} value={k}>{k}</SelectItem>)}</SelectContent>
+                  </Select>
+                )}
+                {!fixedKel && (fixedKec ? <div className="rounded-md border bg-slate-50 px-3 py-2 text-sm text-slate-600 truncate">Kec. {fixedKec}</div> : (
+                  <Select value={kec} onValueChange={v => { setKec(v); setKel('all') }} disabled={!effKota}>
+                    <SelectTrigger className="h-9" data-testid="report-kecamatan"><SelectValue placeholder="Semua Kecamatan" /></SelectTrigger>
+                    <SelectContent><SelectItem value="all">Semua Kecamatan</SelectItem>{kecOptions.map(k => <SelectItem key={k} value={k}>{k}</SelectItem>)}</SelectContent>
+                  </Select>
+                ))}
+                {!fixedKel && (
+                  <Select value={kel} onValueChange={setKel} disabled={!effKec}>
+                    <SelectTrigger className="h-9" data-testid="report-kelurahan"><SelectValue placeholder="Semua Kelurahan/Desa" /></SelectTrigger>
+                    <SelectContent><SelectItem value="all">Semua Kelurahan/Desa</SelectItem>{kelOptions.map(k => <SelectItem key={k} value={k}>{k}</SelectItem>)}</SelectContent>
+                  </Select>
+                )}
+              </div>
+            )}
+            {scopeMode === 'family' && (
+              <div className="mt-3">
+                {family ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2" data-testid="report-family-selected">
+                    <div><div className="text-sm font-semibold text-teal-800">{family.name || '-'} <span className="font-normal text-teal-600">@{family.username}</span></div><div className="text-xs text-teal-700">{[family.alamat, family.kelurahan, family.kecamatan, family.kota].filter(Boolean).join(', ')} • {family.assessmentCount} asesmen</div></div>
+                    <Button size="sm" variant="ghost" onClick={() => setFamily(null)}><X className="h-4 w-4" /></Button>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border">
+                    <div className="relative border-b">
+                      <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <Input value={famQuery} onChange={e => setFamQuery(e.target.value)} placeholder="Cari nama atau username pemegang akun..." className="pl-9 border-0 shadow-none focus-visible:ring-0" data-testid="report-family-search" />
+                    </div>
+                    <div className="max-h-52 overflow-y-auto">
+                      {famLoading && famResults.length === 0 ? <div className="px-3 py-3 text-xs text-slate-400">Mencari...</div>
+                        : famResults.length === 0 ? <div className="px-3 py-3 text-xs text-slate-400">Tidak ada keluarga dengan hasil asesmen.</div>
+                        : famResults.map(f => (
+                          <button key={f.id} onClick={() => setFamily(f)} data-testid="report-family-option" className="w-full text-left px-3 py-2 hover:bg-teal-50 border-b last:border-0">
+                            <div className="text-sm font-medium text-slate-800">{f.name || '-'} <span className="text-xs font-normal text-slate-400">@{f.username}</span></div>
+                            <div className="text-xs text-slate-500">{[f.kelurahan, f.kecamatan, f.kota].filter(Boolean).join(', ') || '-'} • {f.assessmentCount} asesmen</div>
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <Label className="mb-2 block">Filter Tambahan <span className="font-normal text-slate-400">(opsional)</span></Label>
+            <div className="grid sm:grid-cols-3 gap-2">
+              <Select value={instrument} onValueChange={setInstrument}>
+                <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="all">Semua Instrumen</SelectItem>{instruments.map(i => <SelectItem key={i.code} value={i.code}>{i.name}</SelectItem>)}</SelectContent>
+              </Select>
+              <Select value={level} onValueChange={setLevel}>
+                <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="all">Semua Kategori</SelectItem><SelectItem value="Normal">Normal</SelectItem><SelectItem value="Ambang">Ambang</SelectItem><SelectItem value="Abnormal">Abnormal</SelectItem></SelectContent>
+              </Select>
+              <Select value={redFlag} onValueChange={setRedFlag}>
+                <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="all">Red Flag: Semua</SelectItem><SelectItem value="yes">Hanya Red Flag</SelectItem><SelectItem value="no">Tanpa Red Flag</SelectItem></SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <Label className="mb-2 block">Isi Laporan</Label>
+            <div className="grid sm:grid-cols-2 gap-2">
+              {sectionDefs.map(sd => (
+                <label key={sd.k} className={`flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer transition ${sections[sd.k] ? 'border-teal-300 bg-teal-50/50' : 'bg-white'}`}>
+                  <Checkbox checked={sections[sd.k]} onCheckedChange={v => setSections(s => ({ ...s, [sd.k]: !!v }))} data-testid={`section-${sd.k}`} className="mt-0.5" />
+                  <span><span className="block text-sm font-medium text-slate-700">{sd.l}</span><span className="block text-xs text-slate-500">{sd.d}</span></span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-slate-50 border px-4 py-3 text-sm flex items-center justify-between gap-2 flex-wrap" data-testid="report-preview">
+            <span className="text-slate-600">{needFamily ? 'Pilih keluarga untuk melihat jumlah data.' : count == null ? 'Menghitung data...' : <><b className="text-slate-800">{count}</b> hasil asesmen akan masuk laporan</>}</span>
+            <span className="text-xs text-slate-400">{PERIOD_PRESETS.find(p => p.v === preset)?.l}</span>
+          </div>
+        </div>
+        <DialogFooter className="gap-2 sm:gap-2">
+          <Button variant="outline" onClick={onClose}>Tutup</Button>
+          <Button variant="outline" className="border-emerald-600 text-emerald-700 hover:bg-emerald-50" disabled={!!busy || count === 0 || needFamily} onClick={() => download('excel')} data-testid="download-excel-btn">{busy === 'excel' ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <FileSpreadsheet className="h-4 w-4 mr-1.5" />} Unduh Excel</Button>
+          <Button className="bg-teal-600 hover:bg-teal-700" disabled={!!busy || count === 0 || needFamily} onClick={() => download('pdf')} data-testid="download-pdf-btn">{busy === 'pdf' ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <FileText className="h-4 w-4 mr-1.5" />} Unduh PDF</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 
 function AssessmentDetailDialog({ detail, loading, onClose, onOpen }) {
   const [showAnswers, setShowAnswers] = useState(false)
