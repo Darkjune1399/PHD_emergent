@@ -17,4 +17,4 @@ ENV JWT_SECRET=$JWT_SECRET
 RUN yarn build
 
 EXPOSE 3000
-CMD ["yarn", "start"]
+CMD sh -c "npx next start -p ${PORT:-3000}"
